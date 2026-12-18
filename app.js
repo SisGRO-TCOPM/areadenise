@@ -93,7 +93,8 @@ async function fetchOfficialBoundary() {
     if (!response.ok) throw new Error("Falha HTTP " + response.status);
     const result = await response.json();
     if (result.error) throw new Error(result.error.message || "Erro no serviço cartográfico.");
-    if (!result.features || !result.features.length) throw new Error("O serviço não retornou o polígono de Denise.");
+    if (!result.features || !result.features.length) throw new Error("O serviço não retornou o polígono de Denise. Confira a consulta ao INTERMAT.");
+    if (!result.features[0].geometry || !result.features[0].geometry.rings) throw new Error("A resposta do INTERMAT não contém a geometria esperada.");
     const rings = result.features[0].geometry.rings;
     const geojson = ringsToGeoJSON(rings);
     await saveBoundary(geojson);
@@ -101,7 +102,8 @@ async function fetchOfficialBoundary() {
     $("statusDetail").textContent = "Limite oficial do INTERMAT baixado e salvo para uso offline.";
   } catch (error) {
     console.error(error);
-    $("statusDetail").textContent = "Não foi possível baixar o limite. Verifique a internet e tente novamente. " + error.message;
+    $("boundaryState").textContent = "FALHA NO DOWNLOAD";
+    $("statusDetail").textContent = "GPS e limite municipal são etapas separadas. Não foi possível carregar o limite de Denise: " + error.message + " Toque em RECARREGAR LIMITE após verificar a internet.";
   }
 }
 
@@ -191,15 +193,18 @@ function onPosition(position) {
   }
 
   // Evita alertas baseados em leituras muito imprecisas.
+  $("gpsBadge").textContent = "GPS ATIVO · ±" + Math.round(accuracy) + " m";
+  $("gpsBadge").className = "pill good";
   if (accuracy > 100) {
-    $("statusDetail").textContent = "GPS com baixa precisão (±" + Math.round(accuracy) + " m). Aguardando leitura melhor para classificar a área.";
+    $("statusDetail").textContent = "GPS ativo, mas com baixa precisão (±" + Math.round(accuracy) + " m). Aguardando leitura melhor para classificar a área.";
     $("gpsBadge").textContent = "GPS IMPRECISO";
     $("gpsBadge").className = "pill neutral";
     return;
   }
   const inside = isInsideMunicipality(latitude, longitude);
   if (inside === null) {
-    $("statusDetail").textContent = "O limite municipal ainda não foi carregado.";
+    $("territoryStatus").textContent = "AGUARDANDO LIMITE MUNICIPAL";
+    $("statusDetail").textContent = "GPS ATIVO. A localização foi obtida, mas o polígono de Denise ainda não foi carregado. Verifique a internet e toque em RECARREGAR LIMITE.";
     return;
   }
   updateStatus(inside, accuracy);
@@ -223,10 +228,6 @@ function startMonitoring() {
     $("statusDetail").textContent = "Este navegador não oferece suporte à geolocalização.";
     return;
   }
-  if (!boundary) {
-    $("statusDetail").textContent = "O limite municipal ainda não está disponível. Conecte à internet para carregá-lo primeiro.";
-    return;
-  }
   if (watchId !== null) return;
   lastInside = null;
   watchId = navigator.geolocation.watchPosition(onPosition, onGpsError, {
@@ -236,7 +237,9 @@ function startMonitoring() {
   $("stopBtn").disabled = false;
   $("gpsBadge").textContent = "BUSCANDO GPS";
   $("gpsBadge").className = "pill neutral";
-  $("statusDetail").textContent = "Monitoramento iniciado. Aguardando posição GPS...";
+  $("statusDetail").textContent = boundary
+    ? "Monitoramento iniciado. Aguardando posição GPS..."
+    : "Monitoramento GPS iniciado. O limite de Denise ainda não foi carregado; a posição será exibida, mas a situação territorial depende do polígono.";
 }
 function stopMonitoring() {
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
@@ -274,6 +277,13 @@ $("locateBtn").addEventListener("click", () => {
   else if (navigator.geolocation) navigator.geolocation.getCurrentPosition(onPosition, onGpsError, { enableHighAccuracy: true });
 });
 $("downloadKmlBtn").addEventListener("click", downloadKML);
+$("retryBoundaryBtn").addEventListener("click", async () => {
+  $("retryBoundaryBtn").disabled = true;
+  $("boundaryState").textContent = "CARREGANDO...";
+  await fetchOfficialBoundary();
+  $("retryBoundaryBtn").disabled = false;
+  if (boundary && lastPosition) onPosition({ coords: { latitude: lastPosition.latitude, longitude: lastPosition.longitude, accuracy: lastPosition.accuracy }, timestamp: Date.now() });
+});
 
 (async function boot() {
   setConnection();
@@ -282,5 +292,8 @@ $("downloadKmlBtn").addEventListener("click", downloadKML);
     navigator.serviceWorker.register("./sw.js").catch(console.warn);
   }
   await fetchOfficialBoundary();
-  if (!boundary) $("boundaryState").textContent = "AGUARDANDO";
+  if (!boundary && $("boundaryState").textContent === "NÃO CARREGADO") {
+    $("boundaryState").textContent = navigator.onLine ? "NÃO CARREGADO" : "OFFLINE";
+  }
+  $("gpsBadge").textContent = "GPS NÃO INICIADO";
 })();
